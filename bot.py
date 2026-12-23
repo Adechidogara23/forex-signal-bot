@@ -5,13 +5,13 @@ TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
 TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 TWELVE_DATA_KEY = os.environ["TWELVE_DATA_KEY"]
 
-# True = test mode (runs outside 13:00-17:00 WAT). Set False after testing.
+# True = test mode (runs now outside 13:00-17:00 WAT). Set to False after testing.
 TEST_MODE = True
 
 PAIRS = {
-    "EUR/USD": "EURUSD",
-    "GBP/USD": "GBPUSD",
-    "AUD/USD": "AUDUSD"
+    "EUR/USD": "EUR/USD",
+    "GBP/USD": "GBP/USD",
+    "AUD/USD": "AUD/USD"
 }
 
 WAT = timezone(timedelta(hours=1))
