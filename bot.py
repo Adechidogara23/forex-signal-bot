@@ -1,4 +1,3 @@
-
 import os, requests, pandas as pd
 from datetime import datetime, timezone, timedelta
 
@@ -68,6 +67,15 @@ def main():
     if not in_trading_window():
         print("Outside trading window. Exiting.")
         return
+
+    now_wat = datetime.now(WAT)
+    # Send active notice around 13:00-13:09 WAT
+    if now_wat.hour == 13 and now_wat.minute < 10:
+        send_telegram(
+            "🟢 Bot is active and monitoring:\n"
+            "• EUR/USD\n• GBP/USD\n• AUD/USD\n"
+            f"Window: 13:00–17:00 WAT\nTime: {now_wat.strftime('%H:%M WAT')}"
+        )
 
     for name, sym in PAIRS.items():
         df = fetch_1m(sym)
