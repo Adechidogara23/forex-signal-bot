@@ -5,6 +5,9 @@ TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
 TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 TWELVE_DATA_KEY = os.environ["TWELVE_DATA_KEY"]
 
+# True = test mode (runs outside 13:00-17:00 WAT). Set False after testing.
+TEST_MODE = True
+
 PAIRS = {
     "EUR/USD": "EURUSD",
     "GBP/USD": "GBPUSD",
@@ -19,7 +22,9 @@ def in_trading_window():
 
 def send_telegram(msg):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": msg}, timeout=10)
+    r = requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": msg}, timeout=10)
+    print("Telegram HTTP status:", r.status_code)
+    print("Telegram response:", r.text)
 
 def fetch_1m(symbol):
     url = "https://api.twelvedata.com/time_series"
@@ -30,7 +35,7 @@ def fetch_1m(symbol):
         "apikey": TWELVE_DATA_KEY
     }
     r = requests.get(url, params=params, timeout=15).json()
-    print(symbol, r.get("status"), "values:", len(r.get("values", [])))
+    print(f"API {symbol}: status={r.get('status')}, code={r.get('code')}, message={r.get('message')}, values={len(r.get('values', []))}")
     if "values" not in r:
         return None
     df = pd.DataFrame(r["values"])
@@ -63,6 +68,19 @@ def compute_signal(df):
     return "NO TRADE", 50
 
 def main():
+    print("Bot started. TEST_MODE =", TEST_MODE)
+    print("Chat ID length:", len(TELEGRAM_CHAT_ID), "Token length:", len(TELEGRAM_TOKEN))
+
+    send_telegram("✅ Test message: Telegram connected!")
+
+    if TEST_MODE:
+        for name, sym in PAIRS.items():
+            df = fetch_1m(sym)
+            if df is not None and len(df) >= 40:
+                signal, conf = compute_signal(df)
+                print(f"Test {name}: signal={signal}, conf={conf}, last_close={df.iloc[-1]['close']}")
+        return
+
     if not in_trading_window():
         print("Outside trading window. Exiting.")
         return
