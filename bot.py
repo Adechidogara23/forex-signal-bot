@@ -30,6 +30,7 @@ def fetch_1m(symbol):
         "apikey": TWELVE_DATA_KEY
     }
     r = requests.get(url, params=params, timeout=15).json()
+    print(symbol, r.get("status"), "values:", len(r.get("values", [])))
     if "values" not in r:
         return None
     df = pd.DataFrame(r["values"])
