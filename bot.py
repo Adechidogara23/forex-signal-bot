@@ -1,4 +1,4 @@
-import os, requests, pandas as pd
+import os, time, requests, pandas as pd
 from datetime import datetime, timezone, timedelta
 
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
@@ -13,9 +13,12 @@ PAIRS = {
 
 WAT = timezone(timedelta(hours=1))
 
+def now_wat():
+    return datetime.now(WAT)
+
 def in_trading_window():
-    now = datetime.now(WAT)
-    return now.weekday() < 5 and 13 <= now.hour < 17
+    n = now_wat()
+    return n.weekday() < 5 and 13 <= n.hour < 17
 
 def send_telegram(msg):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
@@ -50,51 +53,87 @@ def compute_signal(df):
     df["rsi"] = 100 - (100 / (1 + gain / (loss + 1e-9)))
 
     df["atr"] = (df["high"] - df["low"]).rolling(14).mean()
-    last = df.iloc[-1]
-    prev = df.iloc[-2]
 
+    df["cross_up"] = (df["ema8"] > df["ema21"]) & (df["ema8"].shift(1) <= df["ema21"].shift(1))
+    df["cross_down"] = (df["ema8"] < df["ema21"]) & (df["ema8"].shift(1) >= df["ema21"].shift(1))
+
+    last = df.iloc[-1]
     vol_ok = last["atr"] > df["atr"].rolling(30).mean().iloc[-1]
     if not vol_ok:
         return "NO TRADE", 50
 
-    if last["ema8"] > last["ema21"] and prev["ema8"] <= prev["ema21"] and 45 < last["rsi"] < 70:
+    recent_up = df["cross_up"].iloc[-3:].any()
+    recent_down = df["cross_down"].iloc[-3:].any()
+
+    if last["ema8"] > last["ema21"] and recent_up and 45 < last["rsi"] < 70:
+        return "BUY", 65
+    if last["ema8"] < last["ema21"] and recent_down and 30 < last["rsi"] < 55:
+        return "SELL", 65
+
+    if last["ema8"] > last["ema21"] and last["close"] > last["ema8"] and 50 < last["rsi"] < 70:
         return "BUY", 62
-    if last["ema8"] < last["ema21"] and prev["ema8"] >= prev["ema21"] and 30 < last["rsi"] < 55:
+    if last["ema8"] < last["ema21"] and last["close"] < last["ema8"] and 30 < last["rsi"] < 50:
         return "SELL", 62
+
     return "NO TRADE", 50
 
 def main():
+    n = now_wat()
+    print("Bot started at", n.strftime("%Y-%m-%d %H:%M WAT"))
+
+    if n.weekday() >= 5:
+        print("Weekend. Exiting.")
+        return
+
+    # If started early (12:45-12:59 WAT), wait until 13:00 WAT
+    if n.hour == 12 and n.minute >= 45:
+        while now_wat().hour < 13:
+            print("Waiting for 13:00 WAT...")
+            time.sleep(60)
+
     if not in_trading_window():
         print("Outside trading window. Exiting.")
         return
 
-    now_wat = datetime.now(WAT)
-    # Send active notice around 13:00-13:09 WAT
-    if now_wat.hour == 13 and now_wat.minute < 20:
-        send_telegram(
-            "🟢 Bot is active and monitoring:\n"
-            "• EUR/USD\n• GBP/USD\n• AUD/USD\n"
-            f"Window: 13:00–17:00 WAT\nTime: {now_wat.strftime('%H:%M WAT')}"
-        )
+    send_telegram(
+        "🟢 Bot is active and monitoring:\n"
+        "• EUR/USD\n• GBP/USD\n• AUD/USD\n"
+        f"Window: 13:00–17:00 WAT\nTime: {now_wat().strftime('%H:%M WAT')}"
+    )
 
-    for name, sym in PAIRS.items():
-        df = fetch_1m(sym)
-        if df is None or len(df) < 40:
-            continue
+    last_alerts = {}
 
-        signal, conf = compute_signal(df)
-        print(f"{name}: {signal} ({conf}%)")
-        if signal != "NO TRADE":
-            price = df.iloc[-1]["close"]
-            msg = (
-                f"📊 {name} {signal}\n"
-                f"Price: {price:.5f}\n"
-                f"Confidence: {conf}%\n"
-                f"Expiry: 1M–3M\n"
-                f"Risk: max $1 stake\n"
-                f"Time: {datetime.now(WAT).strftime('%H:%M WAT')}"
-            )
-            send_telegram(msg)
+    while in_trading_window():
+        for name, sym in PAIRS.items():
+            df = fetch_1m(sym)
+            if df is None or len(df) < 40:
+                continue
+
+            signal, conf = compute_signal(df)
+            print(f"{name}: {signal} ({conf}%)")
+
+            if signal != "NO TRADE":
+                prev = last_alerts.get(name)
+                # Avoid repeating the same signal within 15 minutes
+                if prev and prev[0] == signal and (now_wat() - prev[1]).total_seconds() < 900:
+                    continue
+
+                price = df.iloc[-1]["close"]
+                msg = (
+                    f"📊 {name} {signal}\n"
+                    f"Price: {price:.5f}\n"
+                    f"Confidence: {conf}%\n"
+                    f"Expiry: 1M–3M\n"
+                    f"Risk: max $1 stake\n"
+                    f"Time: {now_wat().strftime('%H:%M WAT')}"
+                )
+                send_telegram(msg)
+                last_alerts[name] = (signal, now_wat())
+
+        print("Sleeping 5 minutes...")
+        time.sleep(300)
+
+    print("Trading window closed. Exiting.")
 
 if __name__ == "__main__":
     main()
