@@ -1,5 +1,6 @@
 import os, time, requests, pandas as pd
 from datetime import datetime, timezone, timedelta
+from requests.exceptions import RequestException
 
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
 TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
@@ -20,12 +21,21 @@ def in_trading_window():
     n = now_wat()
     return n.weekday() < 5 and 13 <= n.hour < 17
 
-def send_telegram(msg):
+def send_telegram(msg, max_retries=3, delay=2):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    r = requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": msg}, timeout=10)
-    print("Telegram HTTP status:", r.status_code)
+    for attempt in range(max_retries):
+        try:
+            r = requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": msg}, timeout=10)
+            print("Telegram HTTP status:", r.status_code)
+            return r
+        except RequestException as e:
+            print(f"Telegram attempt {attempt+1} failed: {e}")
+            if attempt < max_retries - 1:
+                time.sleep(delay)
+    print("Telegram message failed after retries.")
+    return None
 
-def fetch_1m(symbol):
+def fetch_1m(symbol, max_retries=3, delay=2):
     url = "https://api.twelvedata.com/time_series"
     params = {
         "symbol": symbol,
@@ -33,57 +43,24 @@ def fetch_1m(symbol):
         "outputsize": 60,
         "apikey": TWELVE_DATA_KEY
     }
-    r = requests.get(url, params=params, timeout=15).json()
-    if "values" not in r:
-        print(f"API error {symbol}: {r}")
-        return None
-    df = pd.DataFrame(r["values"])
-    for c in ["open", "high", "low", "close"]:
-        df[c] = pd.to_numeric(df[c])
-    return df.iloc[::-1].reset_index(drop=True)
+    for attempt in range(max_retries):
+        try:
+            r = requests.get(url, params=params, timeout=15).json()
+            if "values" not in r:
+                print(f"API error {symbol}: {r}")
+                return None
+            df = pd.DataFrame(r["values"])
+            for c in ["open", "high", "low", "close"]:
+                df[c] = pd.to_numeric(df[c])
+            return df.iloc[::-1].reset_index(drop=True)
+        except RequestException as e:
+            print(f"API attempt {attempt+1} failed for {symbol}: {e}")
+            if attempt < max_retries - 1:
+                time.sleep(delay)
+    print(f"API failed for {symbol} after retries.")
+    return None
 
-def compute_signal(df):
-    df = df.copy()
-    df["ema8"] = df["close"].ewm(span=8).mean()
-    df["ema21"] = df["close"].ewm(span=21).mean()
-
-    delta = df["close"].diff()
-    gain = delta.clip(lower=0).rolling(14).mean()
-    loss = (-delta.clip(upper=0)).rolling(14).mean()
-    df["rsi"] = 100 - (100 / (1 + gain / (loss + 1e-9)))
-    df["atr"] = (df["high"] - df["low"]).rolling(14).mean()
-
-    df["cross_up"] = (df["ema8"] > df["ema21"]) & (df["ema8"].shift(1) <= df["ema21"].shift(1))
-    df["cross_down"] = (df["ema8"] < df["ema21"]) & (df["ema8"].shift(1) >= df["ema21"].shift(1))
-
-    last = df.iloc[-1]
-    prev = df.iloc[-2]
-
-    atr_ma = df["atr"].rolling(30).mean().iloc[-1]
-    vol_ok = pd.notna(last["atr"]) and pd.notna(atr_ma) and last["atr"] >= atr_ma * 0.6
-    if not vol_ok:
-        return "NO TRADE", 45
-
-    recent_up = df["cross_up"].iloc[-3:].any()
-    recent_down = df["cross_down"].iloc[-3:].any()
-
-    buy_momentum = (
-        last["ema8"] > last["ema21"]
-        and last["close"] > last["ema8"]
-        and prev["close"] > prev["ema8"]
-    )
-    if (recent_up or buy_momentum) and 45 <= last["rsi"] <= 72:
-        return "BUY", 65
-
-    sell_momentum = (
-        last["ema8"] < last["ema21"]
-        and last["close"] < last["ema8"]
-        and prev["close"] < prev["ema8"]
-    )
-    if (recent_down or sell_momentum) and 28 <= last["rsi"] <= 55:
-        return "SELL", 65
-
-    return "NO TRADE", 50
+# ... keep compute_signal() unchanged ...
 
 def main():
     n = now_wat()
@@ -112,39 +89,42 @@ def main():
     signals_sent = 0
 
     while in_trading_window():
-        for name, sym in PAIRS.items():
-            df = fetch_1m(sym)
-            if df is None or len(df) < 40:
-                continue
-
-            signal, conf = compute_signal(df)
-            print(f"{name}: {signal} ({conf}%)")
-
-            if signal != "NO TRADE":
-                prev_alert = last_alerts.get(name)
-                if prev_alert and prev_alert[0] == signal and (now_wat() - prev_alert[1]).total_seconds() < 900:
+        try:
+            for name, sym in PAIRS.items():
+                df = fetch_1m(sym)
+                if df is None or len(df) < 40:
                     continue
 
-                detected_at = now_wat()
-                # Entry time = next 2 minutes rounded to :00
-                entry_time = (detected_at + timedelta(minutes=2)).replace(second=0, microsecond=0)
-                price = df.iloc[-1]["close"]
+                signal, conf = compute_signal(df)
+                print(f"{name}: {signal} ({conf}%)")
 
-                msg = (
-                    f"🔔 PREPARE: {name} {signal}\n"
-                    f"Detected: {detected_at.strftime('%H:%M WAT')}\n"
-                    f"⏰ ENTER AT: {entry_time.strftime('%H:%M:00 WAT')}\n"
-                    f"Signal price: {price:.5f}\n"
-                    f"Confidence: {conf}%\n"
-                    f"Recommended expiry: 5M\n"
-                    f"Risk: max $1 stake"
-                )
-                send_telegram(msg)
-                last_alerts[name] = (signal, now_wat())
-                signals_sent += 1
+                if signal != "NO TRADE":
+                    prev_alert = last_alerts.get(name)
+                    if prev_alert and prev_alert[0] == signal and (now_wat() - prev_alert[1]).total_seconds() < 900:
+                        continue
 
-        print("Sleeping 60 seconds...")
-        time.sleep(60)
+                    detected_at = now_wat()
+                    entry_time = (detected_at + timedelta(minutes=2)).replace(second=0, microsecond=0)
+                    price = df.iloc[-1]["close"]
+
+                    msg = (
+                        f"🔔 PREPARE: {name} {signal}\n"
+                        f"Detected: {detected_at.strftime('%H:%M WAT')}\n"
+                        f"⏰ ENTER AT: {entry_time.strftime('%H:%M:00 WAT')}\n"
+                        f"Signal price: {price:.5f}\n"
+                        f"Confidence: {conf}%\n"
+                        f"Recommended expiry: 5M\n"
+                        f"Risk: max $1 stake"
+                    )
+                    send_telegram(msg)
+                    last_alerts[name] = (signal, now_wat())
+                    signals_sent += 1
+
+            print("Sleeping 60 seconds...")
+            time.sleep(60)
+        except Exception as e:
+            print("Unexpected error in loop:", e)
+            time.sleep(30)
 
     send_telegram(f"🔴 Session ended. Signals sent: {signals_sent}")
     print("Trading window closed. Exiting.")
