@@ -51,29 +51,39 @@ def compute_signal(df):
     gain = delta.clip(lower=0).rolling(14).mean()
     loss = (-delta.clip(upper=0)).rolling(14).mean()
     df["rsi"] = 100 - (100 / (1 + gain / (loss + 1e-9)))
-
     df["atr"] = (df["high"] - df["low"]).rolling(14).mean()
 
     df["cross_up"] = (df["ema8"] > df["ema21"]) & (df["ema8"].shift(1) <= df["ema21"].shift(1))
     df["cross_down"] = (df["ema8"] < df["ema21"]) & (df["ema8"].shift(1) >= df["ema21"].shift(1))
 
     last = df.iloc[-1]
-    vol_ok = last["atr"] > df["atr"].rolling(30).mean().iloc[-1]
+    prev = df.iloc[-2]
+
+    atr_ma = df["atr"].rolling(30).mean().iloc[-1]
+    vol_ok = pd.notna(last["atr"]) and pd.notna(atr_ma) and last["atr"] >= atr_ma * 0.6
     if not vol_ok:
-        return "NO TRADE", 50
+        return "NO TRADE", 45
 
     recent_up = df["cross_up"].iloc[-3:].any()
     recent_down = df["cross_down"].iloc[-3:].any()
 
-    if last["ema8"] > last["ema21"] and recent_up and 45 < last["rsi"] < 70:
+    # BUY: crossover in last 3 candles OR steady upward momentum
+    buy_momentum = (
+        last["ema8"] > last["ema21"]
+        and last["close"] > last["ema8"]
+        and prev["close"] > prev["ema8"]
+    )
+    if (recent_up or buy_momentum) and 45 <= last["rsi"] <= 72:
         return "BUY", 65
-    if last["ema8"] < last["ema21"] and recent_down and 30 < last["rsi"] < 55:
-        return "SELL", 65
 
-    if last["ema8"] > last["ema21"] and last["close"] > last["ema8"] and 50 < last["rsi"] < 70:
-        return "BUY", 62
-    if last["ema8"] < last["ema21"] and last["close"] < last["ema8"] and 30 < last["rsi"] < 50:
-        return "SELL", 62
+    # SELL: crossover in last 3 candles OR steady downward momentum
+    sell_momentum = (
+        last["ema8"] < last["ema21"]
+        and last["close"] < last["ema8"]
+        and prev["close"] < prev["ema8"]
+    )
+    if (recent_down or sell_momentum) and 28 <= last["rsi"] <= 55:
+        return "SELL", 65
 
     return "NO TRADE", 50
 
@@ -85,7 +95,7 @@ def main():
         print("Weekend. Exiting.")
         return
 
-    # If started early (12:45-12:59 WAT), wait until 13:00 WAT
+    # If started around 12:45-12:59 WAT, wait for 13:00 WAT
     if n.hour == 12 and n.minute >= 45:
         while now_wat().hour < 13:
             print("Waiting for 13:00 WAT...")
@@ -102,6 +112,7 @@ def main():
     )
 
     last_alerts = {}
+    signals_sent = 0
 
     while in_trading_window():
         for name, sym in PAIRS.items():
@@ -113,9 +124,8 @@ def main():
             print(f"{name}: {signal} ({conf}%)")
 
             if signal != "NO TRADE":
-                prev = last_alerts.get(name)
-                # Avoid repeating the same signal within 15 minutes
-                if prev and prev[0] == signal and (now_wat() - prev[1]).total_seconds() < 900:
+                prev_alert = last_alerts.get(name)
+                if prev_alert and prev_alert[0] == signal and (now_wat() - prev_alert[1]).total_seconds() < 900:
                     continue
 
                 price = df.iloc[-1]["close"]
@@ -129,10 +139,12 @@ def main():
                 )
                 send_telegram(msg)
                 last_alerts[name] = (signal, now_wat())
+                signals_sent += 1
 
         print("Sleeping 5 minutes...")
         time.sleep(300)
 
+    send_telegram(f"🔴 Session ended at 17:00 WAT. Signals sent: {signals_sent}")
     print("Trading window closed. Exiting.")
 
 if __name__ == "__main__":
