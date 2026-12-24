@@ -67,7 +67,6 @@ def compute_signal(df):
     recent_up = df["cross_up"].iloc[-3:].any()
     recent_down = df["cross_down"].iloc[-3:].any()
 
-    # BUY: crossover in last 3 candles OR steady upward momentum
     buy_momentum = (
         last["ema8"] > last["ema21"]
         and last["close"] > last["ema8"]
@@ -76,7 +75,6 @@ def compute_signal(df):
     if (recent_up or buy_momentum) and 45 <= last["rsi"] <= 72:
         return "BUY", 65
 
-    # SELL: crossover in last 3 candles OR steady downward momentum
     sell_momentum = (
         last["ema8"] < last["ema21"]
         and last["close"] < last["ema8"]
@@ -95,18 +93,17 @@ def main():
         print("Weekend. Exiting.")
         return
 
-    # If started around 12:45-12:59 WAT, wait for 13:00 WAT
     if n.hour == 12 and n.minute >= 45:
         while now_wat().hour < 13:
             print("Waiting for 13:00 WAT...")
-            time.sleep(60)
+            time.sleep(30)
 
     if not in_trading_window():
         print("Outside trading window. Exiting.")
         return
 
     send_telegram(
-        "🟢 Bot is active and monitoring:\n"
+        "🟢 Bot is active (PREPARE MODE: 2-min early alert):\n"
         "• EUR/USD\n• GBP/USD\n• AUD/USD\n"
         f"Window: 13:00–17:00 WAT\nTime: {now_wat().strftime('%H:%M WAT')}"
     )
@@ -128,23 +125,28 @@ def main():
                 if prev_alert and prev_alert[0] == signal and (now_wat() - prev_alert[1]).total_seconds() < 900:
                     continue
 
+                detected_at = now_wat()
+                # Entry time = next 2 minutes rounded to :00
+                entry_time = (detected_at + timedelta(minutes=2)).replace(second=0, microsecond=0)
                 price = df.iloc[-1]["close"]
+
                 msg = (
-                    f"📊 {name} {signal}\n"
-                    f"Price: {price:.5f}\n"
+                    f"🔔 PREPARE: {name} {signal}\n"
+                    f"Detected: {detected_at.strftime('%H:%M WAT')}\n"
+                    f"⏰ ENTER AT: {entry_time.strftime('%H:%M:00 WAT')}\n"
+                    f"Signal price: {price:.5f}\n"
                     f"Confidence: {conf}%\n"
-                    f"Expiry: 1M–3M\n"
-                    f"Risk: max $1 stake\n"
-                    f"Time: {now_wat().strftime('%H:%M WAT')}"
+                    f"Recommended expiry: 5M\n"
+                    f"Risk: max $1 stake"
                 )
                 send_telegram(msg)
                 last_alerts[name] = (signal, now_wat())
                 signals_sent += 1
 
-        print("Sleeping 5 minutes...")
-        time.sleep(300)
+        print("Sleeping 60 seconds...")
+        time.sleep(60)
 
-    send_telegram(f"🔴 Session ended at 17:00 WAT. Signals sent: {signals_sent}")
+    send_telegram(f"🔴 Session ended. Signals sent: {signals_sent}")
     print("Trading window closed. Exiting.")
 
 if __name__ == "__main__":
